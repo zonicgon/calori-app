@@ -19,6 +19,7 @@
   .item input { width: 80px; padding: 6px; font-size: 1rem; }
   .total { font-size: 2rem; font-weight: 700; margin-top: 16px; }
   small { color: #5c6b5e; }
+  #informe { margin-bottom: 10px; overflow-wrap: anywhere; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -34,6 +35,8 @@
   <label class="subir">Usar la cámara del teléfono o la galería<input id="archivo" type="file" accept="image/*" hidden></label>
   <p id="estado" role="status"></p>
   <div id="resultado"></div>
+  <button id="diagnostico" class="subir">Diagnóstico</button>
+  <div id="informe" class="item" role="status" hidden></div>
   <small>Los valores son estimaciones a partir de una imagen. Corrige los gramos si los conoces. No reemplaza a un nutricionista.</small>
 </main>
 <script>
@@ -200,6 +203,25 @@ $("archivo").onchange = async (e) => {
     $("estado").textContent = "No se pudo leer esa imagen. Usa JPG o PNG.";
   } finally {
     URL.revokeObjectURL(url);
+  }
+};
+
+$("diagnostico").onclick = async () => {
+  const boton = $("diagnostico"), informe = $("informe");
+  boton.disabled = true;
+  informe.hidden = false;
+  informe.textContent = "Probando la conexión con la IA… puede tardar hasta un minuto.";
+  try {
+    const r = await fetch("/api/diagnostico", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status === 404
+      ? "No se encontró api/diagnostico.js en la publicación. Revisa que Vercel haya publicado el último cambio."
+      : "El diagnóstico falló en el servidor (error " + r.status + "). Revisa los logs en Vercel.");
+    const pagina = new DOMParser().parseFromString(await r.text(), "text/html");
+    informe.replaceChildren(...pagina.body.childNodes);
+  } catch (e) {
+    informe.textContent = e.message;
+  } finally {
+    boton.disabled = false;
   }
 };
 

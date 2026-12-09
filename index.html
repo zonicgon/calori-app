@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cámara de calorías</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f4f6f1; color: #1d2a1f; }
+  main { max-width: 480px; margin: auto; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); }
+  h1 { font-size: 1.5rem; margin: 8px 0 16px; }
+  video, #foto { width: 100%; border-radius: 14px; background: #000; aspect-ratio: 3/4; max-height: 60vh; object-fit: contain; }
+  button, .subir { display: block; width: 100%; margin-top: 10px; padding: 14px; border: 0; border-radius: 10px;
+    background: #2f6b3a; color: #fff; font-size: 1rem; text-align: center; cursor: pointer; touch-action: manipulation; }
+  .subir { background: #dfe7da; color: #1d2a1f; }
+  button:disabled { opacity: .5; }
+  input[type=text] { width: 100%; margin-top: 10px; padding: 12px; border: 1px solid #c5d0c0; border-radius: 10px; font-size: 1rem; }
+  .item { background: #fff; border-radius: 12px; padding: 12px; margin-top: 10px; }
+  .item input { width: 80px; padding: 6px; font-size: 1rem; }
+  .total { font-size: 2rem; font-weight: 700; margin-top: 16px; }
+  small { color: #5c6b5e; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Cámara de calorías</h1>
+  <video id="video" autoplay playsinline muted></video>
+  <img id="foto" alt="Foto de la comida" hidden>
+  <input type="text" id="detalle" maxlength="200" placeholder="Opcional: ej. frito en aceite, bebida sin azúcar">
+  <button id="capturar" disabled>Tomar foto y analizar</button>
+  <button id="activar" hidden>Activar cámara</button>
+  <button id="otra" hidden>Volver a la cámara</button>
+  <label class="subir">Usar la cámara del teléfono o la galería<input id="archivo" type="file" accept="image/*" hidden></label>
+  <p id="estado" role="status"></p>
+  <div id="resultado"></div>
+  <small>Los valores son estimaciones a partir de una imagen. Corrige los gramos si los conoces. No reemplaza a un nutricionista.</small>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let ocupado = false;
+
+let abriendo = false;
+
+function camaraViva() {
+  const pista = $("video").srcObject?.getVideoTracks()[0];
+  return !!pista && pista.readyState === "live" && !pista.muted;
+}
+
+function apagarCamara() {
+  $("video").srcObject?.getTracks().forEach((t) => t.stop());
+  $("video").srcObject = null;
+  $("capturar").disabled = true;
+}
+
+function actualizarBoton() {
+  $("capturar").disabled = ocupado || $("video").hidden || !$("video").videoWidth;
+}
+
+async function iniciarCamara() {
+  if (abriendo) return;
+  abriendo = true;
+  const v = $("video");
+  try {
+    apagarCamara();
+    v.muted = true; // iOS solo reproduce solo si está silenciado
+    v.srcObject = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } }, audio: false });
+    await v.play();
+    $("activar").hidden = true;
+  } catch {
+    $("activar").hidden = false;
+    $("estado").textContent = "No se pudo abrir la cámara. Toca «Activar cámara» o usa el botón de abajo. " +
+      "Si abriste el enlace desde Instagram o WhatsApp, ábrelo en Safari o Chrome.";
+  } finally {
+    abriendo = false;
+    actualizarBoton();
+  }
+}
+
+$("video").addEventListener("loadedmetadata", actualizarBoton);
+$("video").addEventListener("playing", actualizarBoton);
+$("activar").onclick = () => { $("estado").textContent = ""; iniciarCamara(); };
+
+// Los celulares cortan la cámara al cambiar de app o bloquear la pantalla
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) apagarCamara();
+  else if (!$("video").hidden && !camaraViva()) iniciarCamara();
+});
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted && !$("video").hidden) iniciarCamara();
+});
+
+// Reduce la imagen a máx. 1024 px para que sea rápida y no supere el límite de Vercel
+function aJpeg(fuente, ancho, alto) {
+  const k = Math.min(1, 1024 / Math.max(ancho, alto));
+  const c = document.createElement("canvas");
+  c.width = Math.round(ancho * k);
+  c.height = Math.round(alto * k);
+  c.getContext("2d").drawImage(fuente, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.85);
+}
+
+async function analizar(dataUrl) {
+  ocupado = true;
+  $("foto").src = dataUrl;
+  $("foto").hidden = false;
+  $("video").hidden = true;
+  $("otra").hidden = false;
+  $("capturar").disabled = true;
+  $("archivo").disabled = true;
+  $("otra").disabled = true;
+  $("resultado").replaceChildren();
+  $("estado").textContent = "Analizando…";
+  try {
+    const r = await fetch("/api/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ imagen: dataUrl.split(",")[1], detalle: $("detalle").value }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || "Error del servidor (" + r.status + ")");
+    mostrar(data);
+  } catch (e) {
+    $("estado").textContent = e.message;
+  } finally {
+    ocupado = false;
+    $("archivo").disabled = false;
+    $("otra").disabled = false;
+  }
+}
+
+function crear(etiqueta, texto, clase) {
+  const el = document.createElement(etiqueta);
+  if (texto) el.textContent = texto;
+  if (clase) el.className = clase;
+  return el;
+}
+
+function mostrar(data) {
+  if (!data.hay_comida || !data.alimentos.length) {
+    $("estado").textContent = "No se detectó comida. Intenta con otra foto.";
+    return;
+  }
+  $("estado").textContent = data.comentario;
+  const total = crear("div", "", "total");
+  const macros = crear("p");
+
+  function recalcular() {
+    const suma = (campo) => data.alimentos.reduce((s, a) => s + a[campo] * a.gramos / 100, 0);
+    total.textContent = Math.round(suma("kcal_por_100g")) + " kcal";
+    macros.textContent = `Proteínas ${Math.round(suma("proteinas_por_100g"))} g · ` +
+      `Carbohidratos ${Math.round(suma("carbohidratos_por_100g"))} g · ` +
+      `Grasas ${Math.round(suma("grasas_por_100g"))} g`;
+  }
+
+  for (const a of data.alimentos) {
+    const caja = crear("div", "", "item");
+    const kcal = crear("span");
+    const gramos = crear("input");
+    gramos.type = "number";
+    gramos.min = 0;
+    gramos.value = Math.round(a.gramos);
+    gramos.setAttribute("aria-label", "Gramos de " + a.nombre);
+    const pintar = () => { kcal.textContent = ` g = ${Math.round(a.kcal_por_100g * a.gramos / 100)} kcal`; };
+    gramos.oninput = () => { a.gramos = Math.max(0, Number(gramos.value) || 0); pintar(); recalcular(); };
+    pintar();
+    caja.append(crear("strong", a.nombre), crear("br"), gramos, kcal, crear("br"),
+      crear("small", "Confianza: " + a.confianza));
+    $("resultado").append(caja);
+  }
+  recalcular();
+  $("resultado").append(total, macros);
+}
+
+$("capturar").onclick = () => {
+  const v = $("video");
+  analizar(aJpeg(v, v.videoWidth, v.videoHeight));
+};
+
+$("otra").onclick = () => {
+  $("foto").hidden = true;
+  $("video").hidden = false;
+  $("otra").hidden = true;
+  if (camaraViva()) { $("video").play(); actualizarBoton(); } else iniciarCamara();
+  $("resultado").replaceChildren();
+  $("estado").textContent = "";
+};
+
+$("archivo").onchange = async (e) => {
+  const archivo = e.target.files[0];
+  e.target.value = "";
+  if (!archivo) return;
+  const img = new Image();
+  const url = URL.createObjectURL(archivo);
+  try {
+    await new Promise((ok, mal) => { img.onload = ok; img.onerror = mal; img.src = url; });
+    analizar(aJpeg(img, img.naturalWidth, img.naturalHeight));
+  } catch {
+    $("estado").textContent = "No se pudo leer esa imagen. Usa JPG o PNG.";
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+};
+
+iniciarCamara();
+</script>
+</body>
+</html>
